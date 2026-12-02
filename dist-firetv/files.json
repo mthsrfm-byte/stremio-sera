@@ -1,6 +1,6 @@
 {
  "version": "1.2.0",
- "commit": "dccd9738101abe3892dcf04abf8bd4cec95c7832",
+ "commit": "bf4507e70b13bb0c8589ee257f8cec36a65030d7",
  "files": [
   {
    "path": "app.css",
@@ -9,8 +9,8 @@
   },
   {
    "path": "app.js",
-   "sha256": "ca5d5894ee0dabe1e1c9117735d221257c3c749d851fd10cb54a116f0108f8a1",
-   "size": 374713
+   "sha256": "1043bfb4fa0251b8b8836459a0708aea54e75d4031524c02ea99602dd45ff722",
+   "size": 378184
   },
   {
    "path": "appinfo.json",
@@ -19,8 +19,8 @@
   },
   {
    "path": "build.json",
-   "sha256": "d3833036625213ee3456c8c5d5ef314941622d89cacd158590f2d424b5f969b9",
-   "size": 203
+   "sha256": "b4c6f7d22dbb2f109c52b46cfc3aec1f299c754724a0d730f2ba8a14dde22922",
+   "size": 187
   },
   {
    "path": "fonts/bricolage-grotesque-latin-600-normal.woff2",
