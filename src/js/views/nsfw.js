@@ -21,7 +21,7 @@ import * as nsfwSaved from '../lib/nsfwSaved.js';
 import * as nsfwHistory from '../lib/nsfwHistory.js';
 import * as nsfwSearch from '../lib/nsfwSearch.js';
 import { makeRng, mixSeed, hashStr, shuffleWith, newSeed } from '../lib/nsfwSearch.js';
-import { topics, topicExtra, topicVideos } from '../lib/nsfwTopics.js';
+import { topics, topicExtra, topicVideos, topicReader } from '../lib/nsfwTopics.js';
 import { sharpThumb } from '../lib/img.js';
 import { ico } from '../lib/icons.js';
 
@@ -181,6 +181,10 @@ function startPreview(cardEl, src) {
 // entry: catálogo de origem (null nas listas pessoais e no histórico).
 // Selos: qualidade em cima à esquerda, coração (foco/favorito) em cima à direita, visto (olho) e
 // "sem censura" embaixo à esquerda, duração embaixo à direita. Assim nada cai no coração.
+function hasTopicSource(type, id) {
+  return addons.withResource('stream', type, id).length > 0;
+}
+
 function itemCard(m, entry) {
   const wide = entry ? m.posterShape === 'landscape' || wideCatalog(entry) : m.posterShape !== 'poster' && m.posterShape !== 'square';
   const st = m.stats || {};
@@ -192,7 +196,7 @@ function itemCard(m, entry) {
     rich: true,
     seen: seen,
     image: wide ? m.poster || m.background : undefined,
-    dropWithoutImage: true,
+    dropWithoutImage: !(entry && entry.topic),
     corner: st.quality,
     flag: isUncensored(m) ? 'UNCENSORED' : null,
     duration: st.duration,
@@ -780,7 +784,7 @@ export function NsfwView() {
       let got;
       if (collection) {
         const fetch = (e, extra) => addons.fetchCatalog(e, extra, fg ? FG : undefined);
-        got = topicVideos(collection.entries, collection.topic, collection.compilations, fetch, alive, ROW_LIMIT);
+        got = topicVideos(collection.entries, collection.topic, collection.compilations, fetch, alive, ROW_LIMIT, hasTopicSource);
       } else if (plan) got = plannedFetch(entry, plan, alive, !!entry.discoveryLite, fg);
       else got = fetchAlive(() => fetchPage(entry, 0, fg), alive);
       return got
@@ -996,8 +1000,8 @@ export function NsfwView() {
 
     function addRow(title, key, entries, compilations) {
       const extra = topicExtra(entries[0], topic, compilations);
-      const entry = Object.assign({}, entries[0], { title, extra });
-      const sub = !compilations && entries.length === 1 && SORT_LABEL[extra.sort] ? t(SORT_LABEL[extra.sort]) : topic.label;
+      const entry = Object.assign({}, entries[0], { title, extra, topic });
+      const sub = topic.label;
       const row = catalogRow(entry, null, topic.id + '|' + key, { topic, entries, compilations, sub });
       body.appendChild(row.row);
       pending.push(row);
@@ -1533,6 +1537,7 @@ function GridView(entry, extra, group, at, from) {
     let skip = startAt;
     const keep = FILTER_KEEP[mode];
     const e = entry;
+    if (e.topic) return topicReader(e, e.topic, false, (source, params) => addons.fetchCatalog(source, params, FG), alive, FILL_MIN, hasTopicSource);
     const x = extra;
     return function load() {
       const got = [];

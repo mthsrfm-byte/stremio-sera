@@ -90,7 +90,7 @@ const TUBE_PORT = 8092;
 const SERVICE_MIN = 12;
 // Versão mais nova do serviço. Com uma mais velha os vídeos tocam do mesmo jeito; o app só pede
 // ao TizenBrew a nova e troca os addons quando ela responder (ver awaitUpgrade e attachTubes).
-const SERVICE_WANT = 18;
+const SERVICE_WANT = 19;
 let upgradeTimer = null;
 function awaitUpgrade(tries) {
   clearTimeout(upgradeTimer);
@@ -124,7 +124,7 @@ export function isTubeStream(s) {
 
 // As URLs deste addon expiram. Só compartilhamos a consulta enquanto ela está em voo.
 export function hasTemporaryTubeLinks(id) {
-  return /^ph:/.test(id);
+  return /^(ph|xv):/.test(id);
 }
 
 // Variante de uma fonte do serviço: 'tv' (passando pelo serviço da TV), 'mp4' ou 'hls' (direto).

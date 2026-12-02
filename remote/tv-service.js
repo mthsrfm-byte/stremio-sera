@@ -12,7 +12,7 @@ var urlLib = require('url');
 
 var OLD_PORT = 8090; // controle remoto das versões antigas (até a 14): só para pedir que saiam
 var ADDON_PORT = 8092; // addons XVideos/Pornhub e vídeo (porta nova a cada mudança que versões antigas não sabem largar)
-var SERVICE_VERSION = 18; // resolve os links temporários do Pornhub a cada reprodução
+var SERVICE_VERSION = 19; // capas lazy, fontes atuais e busca temática
 var TIZENBREW_CONFIG = '/home/owner/share/tizenbrewConfig.json';
 var MODULE_NAME = 'mthsrfm-byte/stremio-sera'; // como o TizenBrew chama o módulo na lista de serviços
 
@@ -335,9 +335,9 @@ function jsonArrayAfter(html, key) {
 
 // O mesmo para objeto ou array (open: '{' ou '['); null quando não acha.
 function jsonAfter(html, key, open) {
-  var i = html.indexOf('"' + key + '":' + open);
-  if (i < 0) return null;
-  var start = html.indexOf(open, i);
+  var marker = new RegExp('"' + key + '"\\s*:\\s*\\' + open).exec(html);
+  if (!marker) return null;
+  var start = marker.index + marker[0].length - 1;
   var depth = 0;
   var inStr = false;
   for (var j = start; j < html.length; j++) {
@@ -500,8 +500,14 @@ function withThumbs(list, thumbs) {
 }
 
 function attr(chunk, name) {
-  var m = chunk.match(new RegExp(name + '="([^"]*)"'));
-  return m ? unhtml(m[1]) : '';
+  var m = chunk.match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(["\'])(.*?)\\1', 'i'));
+  return m ? unhtml(m[2]) : '';
+}
+
+function cardImage(chunk, base) {
+  var img = (chunk.match(/<img\b[^>]*>/i) || [''])[0];
+  var src = attr(img, 'data-src') || attr(img, 'data-mediumthumb') || attr(img, 'data-thumb_url') || attr(img, 'src');
+  return /^(?:https?:\/\/|\/)/i.test(src) ? urlLib.resolve(base, src) : '';
 }
 
 function ogTag(html, prop) {
@@ -566,8 +572,8 @@ function termOf(list, label) {
 // Ordenação (extra "sort", opcional): só o que o site aceita segundo o que o código já usava.
 // XVideos: new = mais recentes; top-week/top-month = mais vistos (semana/mês); rating = mais bem avaliados.
 // Pornhub: new = mais recentes; hot = em alta; top-week/top-month = mais vistos (semana/mês).
-var XV_SORT = { new: 'sort=uploaddate', 'top-week': 'sort=views&datef=week', 'top-month': 'sort=views&datef=month', rating: 'sort=rating&datef=6month' };
-var PH_SORT = { new: 'o=cm', hot: 'o=ht', 'top-week': 'o=mv&t=w', 'top-month': 'o=mv&t=m' };
+var XV_SORT = { views: 'sort=views', new: 'sort=uploaddate', 'top-week': 'sort=views&datef=week', 'top-month': 'sort=views&datef=month', rating: 'sort=rating&datef=6month' };
+var PH_SORT = { views: 'o=mv', new: 'o=cm', hot: 'o=ht', 'top-week': 'o=mv&t=w', 'top-month': 'o=mv&t=m' };
 var SORT_XV = { name: 'sort', options: ['new', 'top-week', 'top-month', 'rating'] };
 var SORT_PH = { name: 'sort', options: ['new', 'hot', 'top-week', 'top-month'] };
 // Valor de sort que o site aceita (qualquer outro é ignorado: fica o padrão do catálogo)
@@ -589,15 +595,26 @@ function phScope(html) {
 function phItems(html) {
   var out = [];
   var seen = Object.create(null);
-  html.split('data-video-vkey="').slice(1).forEach(function (chunk) {
-    var key = chunk.slice(0, chunk.indexOf('"'));
-    if (!/^[\w]+$/.test(key) || seen[key]) return;
-    var img = chunk.match(/<img[^>]*\ssrc="([^"]+)"/);
-    // Sem título: usa o alt da imagem ou o código do vídeo (o item não some da lista)
-    var title = attr(chunk, 'title') || unhtml((chunk.match(/<img[^>]*\salt="([^"]+)"/) || [])[1]) || 'Vídeo ' + key;
+  // O link, o título e a imagem precisam vir do mesmo cartão.
+  html.split(/<li\b|(?=<div\b[^>]*\sdata-video-vkey\s*=)/i).forEach(function (block) {
+    var chunk = block.split(/<\/li>/i)[0];
+    var links = chunk.match(/<a\b[^>]*>/gi) || [];
+    var key = attr(chunk, 'data-video-vkey');
+    var title = '';
+    for (var i = 0; i < links.length; i++) {
+      var href = attr(links[i], 'href');
+      var watch = /(?:^|\/)view_video\.php\?[^#]*?\bviewkey=([\w-]+)/i.exec(href);
+      if (!watch || (key && key !== watch[1])) continue;
+      key = watch[1];
+      title = attr(links[i], 'title');
+      if (title) break;
+    }
+    if (!/^[\w-]+$/.test(key) || seen[key]) return;
+    var img = (chunk.match(/<img\b[^>]*>/i) || [''])[0];
+    title = title || attr(img, 'alt') || 'Vídeo ' + key;
     seen[key] = true;
     // preview: WebM de 180p do "mediabook" (o link vale por umas horas e só para o IP da TV, que abriu a página).
-    out.push({ id: 'ph:' + key, type: 'movie', name: title, poster: img ? unhtml(img[1]) : '', posterShape: 'landscape', preview: attr(chunk, 'data-mediabook'), stats: phListStats(chunk) });
+    out.push({ id: 'ph:' + key, type: 'movie', name: title, poster: cardImage(chunk, 'https://www.pornhub.com/'), posterShape: 'landscape', preview: attr(chunk, 'data-mediabook'), stats: phListStats(chunk) });
   });
   return out;
 }
@@ -605,11 +622,14 @@ function phItems(html) {
 // Pornhub: playlists HLS da página, e o link da lista MP4 (o site responde JSON com as qualidades).
 function phHls(html) {
   return jsonArrayAfter(html, 'mediaDefinitions')
-    .filter(function (d) { return d.format === 'hls' && d.videoUrl && /^\d+$/.test(String(d.quality)); })
-    .sort(function (a, b) { return Number(b.quality) - Number(a.quality); });
+    .filter(function (d) { return d && d.format === 'hls' && typeof d.videoUrl === 'string' && d.videoUrl; })
+    .map(function (d) {
+      return { quality: /^\d+$/.test(String(d.quality)) ? Number(d.quality) : 0, videoUrl: urlLib.resolve('https://www.pornhub.com/', d.videoUrl) };
+    })
+    .sort(function (a, b) { return b.quality - a.quality; });
 }
 function phMp4Url(html) {
-  var d = jsonArrayAfter(html, 'mediaDefinitions').filter(function (x) { return x.format === 'mp4' && x.videoUrl; })[0];
+  var d = jsonArrayAfter(html, 'mediaDefinitions').filter(function (x) { return x && x.format === 'mp4' && x.videoUrl; })[0];
   return d ? urlLib.resolve('https://www.pornhub.com/', d.videoUrl) : '';
 }
 
@@ -637,7 +657,7 @@ var TUBES = {
         { type: 'movie', id: 'xv-4k', name: '4K mais bem avaliados', extra: [{ name: 'skip' }, SORT_XV] },
         { type: 'movie', id: 'xv-cat', name: 'Categorias', extra: [{ name: 'genre', isRequired: true, options: optionsOf(XV_CATS) }, { name: 'skip' }, SORT_XV] },
         { type: 'movie', id: 'xv-gaycat', name: 'Categorias gay', extra: [{ name: 'genre', isRequired: true, options: optionsOf(XV_GAY_CATS) }, { name: 'skip' }, SORT_XV] },
-        { type: 'movie', id: 'xv-search', name: 'Busca', extra: [{ name: 'search', isRequired: true }, { name: 'skip' }, SORT_XV] }
+        { type: 'movie', id: 'xv-search', name: 'Busca', extra: [{ name: 'search', isRequired: true }, { name: 'skip' }, { name: 'sort', options: SORT_XV.options.concat('views') }] }
       ]
     },
     // Itens por página nominal: skip = n × PAGE ⇒ página n. O site manda ~27 a 32 e todos vão ao app
@@ -669,14 +689,19 @@ var TUBES = {
     },
     parseList: function (html) {
       var out = [];
-      html.split('id="video_').slice(1).forEach(function (chunk) {
-        var href = attr(chunk, 'href');
-        if (href.indexOf('/video') !== 0) return;
+      html.split(/\bid\s*=\s*["']video_/i).slice(1).forEach(function (chunk) {
+        var links = chunk.match(/<a\b[^>]*>/gi) || [];
+        var href = '';
+        for (var i = 0; i < links.length; i++) {
+          var candidate = attr(links[i], 'href');
+          if (/^\/video(?:\d+|\.[\w-]+)(?:\/|$)/i.test(candidate)) { href = candidate; break; }
+        }
+        if (!href) return;
         var title = (chunk.match(/<p class="title"><a href="[^"]*" title="([^"]*)"/) || [])[1];
         // Sem o formato usual: qualquer <a> com title, ou o nome do endereço (/videoN/nome-do-video)
         if (!title) title = (chunk.match(/<a\b[^>]*\btitle="([^"]*)"/) || [])[1];
         if (!title) title = href.split('/').slice(2).join(' ').replace(/[-_]+/g, ' ').trim() || 'Vídeo sem título';
-        var thumb = attr(chunk, 'data-src');
+        var thumb = cardImage(chunk, 'https://www.xvideos.com/');
         // preview: o MP4 curtinho que o site toca ao passar o mouse (o app toca no cartão em foco).
         out.push({ id: 'xv:' + href, type: 'movie', name: unhtml(title), poster: thumb, posterShape: 'landscape', preview: attr(chunk, 'data-pvv'), stats: xvListStats(chunk) });
       });
@@ -693,8 +718,13 @@ var TUBES = {
     },
     parseStreams: function (html) {
       var out = [];
-      var hls = (html.match(/setVideoHLS\('([^']+)'\)/) || [])[1];
-      var high = (html.match(/setVideoUrlHigh\('([^']+)'\)/) || [])[1];
+      function source(method) {
+        var m = new RegExp(method + '\\s*\\(\\s*(["\'])(.*?)\\1\\s*\\)').exec(html);
+        var addr = m && unhtml(m[2].replace(/\\\//g, '/'));
+        return addr && /^https?:\/\//i.test(addr) ? addr : '';
+      }
+      var hls = source('setVideoHLS');
+      var high = source('setVideoUrlHigh') || source('setVideoUrlLow');
       // Direto primeiro: a página foi aberta daqui da TV, então o link já vale para ela, e o vídeo
       // não depende do serviço ficar de pé enquanto toca. Pelo serviço fica de reserva.
       if (hls) out.push({ name: 'XVideos\nHLS até 1080p', title: 'Melhor qualidade disponível (1080p HD)', url: hls });
@@ -727,7 +757,7 @@ var TUBES = {
         { type: 'movie', id: 'ph-top', name: 'Mais vistos do mês', extra: [{ name: 'skip' }, SORT_PH] },
         { type: 'movie', id: 'ph-cat', name: 'Categorias', extra: [{ name: 'genre', isRequired: true, options: optionsOf(PH_CATS) }, { name: 'skip' }, SORT_PH] },
         { type: 'movie', id: 'ph-gaycat', name: 'Categorias gay', extra: [{ name: 'genre', isRequired: true, options: optionsOf(PH_GAY_CATS) }, { name: 'skip' }, SORT_PH] },
-        { type: 'movie', id: 'ph-search', name: 'Busca', extra: [{ name: 'search', isRequired: true }, { name: 'skip' }, SORT_PH] }
+        { type: 'movie', id: 'ph-search', name: 'Busca', extra: [{ name: 'search', isRequired: true }, { name: 'skip' }, { name: 'sort', options: SORT_PH.options.concat('views') }] }
       ]
     },
     // Itens por página nominal (ver o PAGE do XVideos). "Novidades" (o=cm) é por data, sem sort.
@@ -762,6 +792,13 @@ var TUBES = {
         return end < 0 ? [] : phItems(html.slice(list.index, end));
       }
       // Recorte da lista principal; se o recorte não tiver vídeo (o site mudou o marcador), vale a página inteira
+      if (cat === 'ph-search') {
+        var mainList = /<ul\b[^>]*\bid=["'](?:videoSearchResult|videoSearchResults)["'][^>]*>/i.exec(html);
+        if (mainList) {
+          var stop = closingUl(html, mainList.index);
+          return phItems(html.slice(mainList.index, stop < 0 ? undefined : stop));
+        }
+      }
       var out = phItems(phScope(html));
       return out.length ? out : phItems(html);
     },
@@ -776,7 +813,7 @@ var TUBES = {
       var thumbs = null;
       try { gm = phMp4Url(html); } catch (e) {}
       try { thumbs = phThumbs(html); } catch (e) {}
-      return { meta: this.parseMeta(id, html), hls: hls, gm: gm, thumbs: thumbs, good: hls.length > 0 };
+      return { meta: this.parseMeta(id, html), hls: hls, gm: gm, thumbs: thumbs, good: hls.length > 0 || !!gm };
     },
     // Pornhub: na primeira visita a página às vezes traz links que respondem 410. O serviço confere
     // a playlist e, se ela não abre, pede a página de novo já com os cookies de sessão (até 3 visitas).
@@ -811,27 +848,39 @@ var TUBES = {
           function job() { if (--jobs === 0) decide(); }
           function decide() {
             if (finished) return;
-            if (st.hls.length || last) return finish(null);
+            if (st.hls.length || (st.mp4 && st.mp4.length) || last) return finish(null);
             load(tries + 1);
           }
-          if (v.hls.length) urlOk(v.hls[0].videoUrl, function (ok) { if (ok) st.hls = v.hls; job(); }, left());
-          else job();
+          function checkPlaylist(i) {
+            if (finished) return;
+            if (i >= v.hls.length) return job();
+            urlOk(v.hls[i].videoUrl, function (ok) {
+              if (!ok) return checkPlaylist(i + 1);
+              st.hls = [v.hls[i]];
+              job();
+            }, Math.min(left(), 4000));
+          }
+          checkPlaylist(0);
           if (v.gm) {
             fetchParsed(v.gm, left(), JSON.parse, function (e, list) {
-              st.mp4 = !e && Array.isArray(list) ? list : [];
+              st.mp4 = !e && Array.isArray(list) ? list.filter(mp4Quality) : [];
               job();
             });
           } else job();
         });
       }
+      function mp4Quality(d) {
+        return d && d.videoUrl && /^\d+$/.test(String(d.quality));
+      }
       function build(hls, mp4) {
         var out = [];
-        if (hls.length) out.push({ name: 'Pornhub\n' + hls[0].quality + 'p', title: 'HLS ' + hls[0].quality + 'p', url: hls[0].videoUrl });
-        mp4.filter(function (d) { return d && d.videoUrl && /^\d+$/.test(String(d.quality)); })
+        var label = hls.length && hls[0].quality ? hls[0].quality + 'p' : 'adaptativo';
+        if (hls.length) out.push({ name: 'Pornhub\n' + label, title: 'HLS ' + label, url: hls[0].videoUrl });
+        mp4.filter(mp4Quality)
           .sort(function (a, b) { return Number(b.quality) - Number(a.quality); })
           .slice(0, 2)
           .forEach(function (d) { out.push({ name: 'Pornhub\n' + d.quality + 'p MP4', title: 'MP4 ' + d.quality + 'p', url: d.videoUrl }); });
-        if (hls.length) out.push({ name: 'Pornhub\n' + hls[0].quality + 'p pela TV', title: 'HLS ' + hls[0].quality + 'p passando pelo serviço da TV', url: proxied(hls[0].videoUrl, 'hls.m3u8') });
+        if (hls.length) out.push({ name: 'Pornhub\n' + label + ' pela TV', title: 'HLS ' + label + ' passando pelo serviço da TV', url: proxied(hls[0].videoUrl, 'hls.m3u8') });
         return out;
       }
       load(0);
@@ -1067,7 +1116,14 @@ function addonRoute(url, res) {
     }));
     return true;
   }
-  // Meta e fontes do XVideos: a página é lida uma vez (cache de 5 min) e serve os dois pedidos
+  // Metadados podem vir do cache antigo. Um play precisa de URLs assinadas da sessão atual.
+  if (r.resource === 'stream' && r.tube === 'xv') {
+    fetchParsed(tube.pageUrl(r.id), STREAM_BUDGET_MS, tube.parseStreams, safe(res, empty, function (err, streams) {
+      tubeNote('xv', 'stream ' + r.id, err ? String(err.message || err) : 'fontes: ' + streams.length);
+      json(res, 200, { streams: streams || [] });
+    }));
+    return true;
+  }
   var opts = { ttl: PAGE_TTL, ok: function (v) { return v.good; } };
   cachedFetch(tube.pageUrl(r.id), opts, function (html) { return tube.parsePage(r.id, html); }, safe(res, empty, function (err, v) {
     if (err || !v) return json(res, 200, empty);
