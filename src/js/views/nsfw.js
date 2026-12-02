@@ -21,6 +21,7 @@ import * as nsfwSaved from '../lib/nsfwSaved.js';
 import * as nsfwHistory from '../lib/nsfwHistory.js';
 import * as nsfwSearch from '../lib/nsfwSearch.js';
 import { makeRng, mixSeed, hashStr, shuffleWith, newSeed } from '../lib/nsfwSearch.js';
+import { topics, topicExtra, topicVideos } from '../lib/nsfwTopics.js';
 import { sharpThumb } from '../lib/img.js';
 import { ico } from '../lib/icons.js';
 
@@ -455,8 +456,10 @@ export function NsfwView() {
       const entry = ph.addons.map((a) => addons.adultCatalogs(a).find((e) => e.catalog.id === channelId)).find(Boolean);
       if (entry) out.push({ id: channelId, label: entry.catalog.name, sub: ph.name, site: ph, entry });
     }
-    if (list.some((s) => s.addons.some((a) => addons.adultCatalogs(a).some((e) => addons.supportsSearch(e.catalog)))))
+    if (list.some((s) => s.addons.some((a) => addons.adultCatalogs(a).some((e) => addons.supportsSearch(e.catalog))))) {
+      topics.forEach((topic) => out.push({ id: topic.id, label: topic.label, sub: t('em todos os sites'), icon: ico('sources') }));
       out.push({ id: 'search', label: t('Buscar'), sub: t('em todos os sites'), icon: ICON_SEARCH });
+    }
     return out;
   }
 
@@ -755,14 +758,14 @@ export function NsfwView() {
   // Fileira de um catálogo. plan: sorteio da fileira de descoberta (com "Trocar estes"); null: fixa.
   // A fileira nasce já com o "Trocar estes" (o próprio elemento, que segura o foco ao trocar a
   // fileira) e os esqueletos só perto da tela (lazySkeletons). Ao chegar, os vídeos entram antes dele.
-  function catalogRow(entry, plan, key) {
+  function catalogRow(entry, plan, key, collection) {
     const wide = wideCatalog(entry);
     const row = h('div.row', { 'data-anchor': '30', 'data-row': key });
     const track = h('div.row-track.pending', { 'data-scroll-x': '', 'data-group': '', 'data-trap': '' });
     const swap = plan ? swapCard(key, wide) : null;
     lazySkeletons(track, 6, wide);
     if (swap) track.appendChild(swap);
-    row.appendChild(h('div.row-title', null, [catName(entry), h('small', { text: rowSub(entry, plan) })]));
+    row.appendChild(h('div.row-title', null, [catName(entry), h('small', { text: collection ? collection.sub : rowSub(entry, plan) })]));
     row.appendChild(track);
     const out = { row: row, track: track, key: key, entry: entry, plan: plan, swap: swap, state: 'idle', hasCards: false, failed: false };
     // Tira só os vídeos (e os esqueletos); o "Trocar estes" fica no lugar, com o foco.
@@ -774,11 +777,23 @@ export function NsfwView() {
       const mine = token;
       const alive = () => mine === token;
       const fg = onScreen(row);
-      const got = plan ? plannedFetch(entry, plan, alive, !!entry.discoveryLite, fg) : fetchAlive(() => fetchPage(entry, 0, fg), alive);
+      let got;
+      if (collection) {
+        const fetch = (e, extra) => addons.fetchCatalog(e, extra, fg ? FG : undefined);
+        got = topicVideos(collection.entries, collection.topic, collection.compilations, fetch, alive, ROW_LIMIT);
+      } else if (plan) got = plannedFetch(entry, plan, alive, !!entry.discoveryLite, fg);
+      else got = fetchAlive(() => fetchPage(entry, 0, fg), alive);
       return got
         .then((metas) => {
           if (!alive()) return;
+          out.failed = false;
           if (!metas.length) {
+            if (collection && collection.compilations) {
+              clearCards();
+              track.classList.remove('pending');
+              track.appendChild(h('div.hint', { text: t('Nenhuma compilação encontrada.') }));
+              return;
+            }
             const had = !!nav.current() && row.contains(nav.current());
             if (row.parentNode) row.parentNode.removeChild(row);
             if (had) refocusElsewhere();
@@ -790,7 +805,7 @@ export function NsfwView() {
           track.classList.remove('pending');
           metas.slice(0, ROW_LIMIT).forEach((m) => track.appendChild(itemCard(m, entry)));
           if (swap) track.appendChild(swap);
-          if (metas.length >= ROW_LIMIT)
+          if (metas.length >= ROW_LIMIT && (!collection || (!collection.compilations && collection.entries.length === 1)))
             track.appendChild(
               seeAllCard({
                 label: catName(entry),
@@ -798,7 +813,7 @@ export function NsfwView() {
                 onSelect: () => router.push(GridView(entry, plan ? plan.extra : entry.extra || {}, null, undefined, plan ? plan.skip : 0)),
               })
             );
-          heroFeed(metas, (entry.order !== undefined ? entry.order : catalogOrder(entry)) < 2);
+          if (!collection) heroFeed(metas, (entry.order !== undefined ? entry.order : catalogOrder(entry)) < 2);
           loadVisibleImages(row);
         })
         .catch(() => {
@@ -886,7 +901,10 @@ export function NsfwView() {
     hero.favIds = {};
     hero.replace = !!keep;
     if (!keep) clearHero();
-    stage.el.style.display = scope === 'search' || scope === channelId ? 'none' : '';
+    personalSlot = null;
+    const topic = topics.find((item) => item.id === scope);
+    stage.el.style.display = topic || scope === 'search' || scope === channelId ? 'none' : '';
+    if (topic) return renderTopic(topic);
     if (scope === 'search') return renderSearch();
     if (scope === channelId) {
       const entry = scopes().find((f) => f.id === channelId).entry;
@@ -966,6 +984,28 @@ export function NsfwView() {
     if (!personalDone) body.appendChild(personalSlot);
     if (!catsDone) categoryRows(site);
     loadVisibleImages(el);
+    loadNearby();
+  }
+
+  function renderTopic(topic) {
+    const providers = sites().map((site) => ({
+      site,
+      entries: site.addons.reduce((all, addon) =>
+        all.concat(addons.adultCatalogs(addon).filter((e) => addons.supportsSearch(e.catalog))), []),
+    })).filter((p) => p.entries.length);
+
+    function addRow(title, key, entries, compilations) {
+      const extra = topicExtra(entries[0], topic, compilations);
+      const entry = Object.assign({}, entries[0], { title, extra });
+      const sub = !compilations && entries.length === 1 && SORT_LABEL[extra.sort] ? t(SORT_LABEL[extra.sort]) : topic.label;
+      const row = catalogRow(entry, null, topic.id + '|' + key, { topic, entries, compilations, sub });
+      body.appendChild(row.row);
+      pending.push(row);
+    }
+
+    if (!providers.length) return;
+    addRow(t('Compilações'), 'compilations', providers.reduce((all, p) => all.concat(p.entries), []), true);
+    providers.forEach((p) => addRow(p.site.name, p.site.id, p.entries, false));
     loadNearby();
   }
 
