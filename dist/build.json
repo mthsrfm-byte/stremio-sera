@@ -1,6 +1,6 @@
 {
   "version": "1.2.0",
-  "commit": "98311185b38094b9f1eee095af65882806177128",
-  "date": "2026-12-02T14:31:31-03:00",
-  "message": "corrige resultados, capas e reprodução nas coleções nsfw"
+  "commit": "d864be30bd45a4b91c7a230a981929d2cef366c9",
+  "date": "2026-12-09T22:38:18-03:00",
+  "message": "Corrige seleção e recuperação de áudio no Fire TV"
 }
