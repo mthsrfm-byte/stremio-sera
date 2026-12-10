@@ -41,6 +41,15 @@ function anyDubbed(text) {
   return /\bdub(?:bed|s)?\b|dual[ ._-]?(?:audio|áudio)|mult[iy][ ._-]?(?:audio|áudio)|\beng?[ ._-]?dub\b/i.test(text);
 }
 
+function audioCodec(text) {
+  if (/\btrue[ ._-]?hd/i.test(text)) return 'truehd';
+  if (/\bdts/i.test(text)) return 'dts';
+  if (/\b(?:e[ ._-]?ac[ ._-]?3|ddp|dd\+|dolby[ ._-]+digital[ ._-]+plus)/i.test(text)) return 'eac3';
+  if (/\bac[ ._-]?3\b|\bdd(?:\b|[1-7][ .]?[01]\b)|\bdolby[ ._-]+digital\b/i.test(text)) return 'ac3';
+  if (/\baac\b/i.test(text)) return 'aac';
+  return /\batmos\b/i.test(text) ? 'atmos' : '';
+}
+
 export function parse(s) {
   if (s.__info) return s.__info;
   const text = textOf(s);
@@ -71,7 +80,7 @@ export function parse(s) {
     // Codec de vídeo e áudio e o contêiner, pelo nome do arquivo (o Fire TV toca uns melhor que outros).
     codec: /\bav1\b/i.test(text) ? 'av1' : /[xh][ .]?265|\bhevc\b/i.test(text) ? 'hevc' : /[xh][ .]?264|\bavc\b/i.test(text) ? 'h264' : '',
     tenBit: /10[ .-]?bit/i.test(text),
-    audio: /truehd|atmos/i.test(text) ? 'truehd' : /\bdts/i.test(text) ? 'dts' : /\b(?:e-?ac-?3|ddp|dd\+)/i.test(text) ? 'eac3' : /\b(?:ac-?3|dd)[ .]?[1-7][ .]?[01]\b|\bdd\b|\bac-?3\b/i.test(text) ? 'ac3' : /\baac\b/i.test(text) ? 'aac' : '',
+    audio: audioCodec(text),
     mp4: /\.mp4\b|\bmp4\b/i.test(text),
     addon: name.split('\n')[0].replace(/\[[A-Z]{2,3}\+?\]/g, '').trim(),
     file: titleLine.replace(ICONS_RE, '').replace(FLAG_RE, '').replace(/\s{2,}/g, ' ').trim(),
@@ -163,7 +172,7 @@ export function pickOptions(meta, isSeries) {
 export function rememberedStream(videoId, list) {
   const last = (store.get(LAST_KEY, {}) || {})[videoId];
   if (!last) return null;
-  return (list || []).filter((s) => streamKey(s) === last.key)[0] || null;
+  return (list || []).find((s) => streamKey(s) === last.key && !(IS_FIRETV && fireAudioRisk(s))) || null;
 }
 
 export function canPlay(s, serverOk) {
@@ -309,7 +318,17 @@ function baseScore(info) {
 
 // Toca liso no stick: até 1080p, sem DV/remux/AV1 e sem áudio que o Chromium não decodifica.
 function fits(info) {
-  return info.res !== '4K' && !info.dv && !info.remux && info.codec !== 'av1' && info.audio !== 'dts' && info.audio !== 'truehd';
+  return info.res !== '4K' && !info.dv && !info.remux && info.codec !== 'av1' && !riskyFireAudio(info);
+}
+
+// O suporte a Dolby varia no WebView do Fire OS. Os nomes dos arquivos são só indícios:
+// fontes sem codec declarado continuam elegíveis e as marcadas ficam como último recurso.
+function riskyFireAudio(info) {
+  return ['ac3', 'eac3', 'dts', 'truehd', 'atmos'].indexOf(info.audio) >= 0;
+}
+
+export function fireAudioRisk(stream) {
+  return riskyFireAudio(parse(stream));
 }
 
 // Torrent pelo stremio-service do PC: a TV baixa enquanto toca, então semente e tamanho pesam.
@@ -335,11 +354,13 @@ function best(list, score) {
 // Com debrid (a conta tem a chave do Real-Debrid nos addons, então as fontes vêm marcadas):
 //   1) RD em cache, dublado e que toca liso;  2) qualquer debrid em cache, dublado e liso;
 //   3) RD em cache que toca liso (sem dublagem);  4) debrid em cache liso;  5) debrid em cache.
-// Sem debrid (ou nada em cache): o vídeo vem por torrent no PC ou por link direto.
+// Sem debrid com áudio compatível: o vídeo vem por torrent no PC ou por link direto.
 //   6) torrent dublado, liso e bem semeado;  7) torrent liso e bem semeado;  8) link direto dublado e liso;
 //   9) link direto liso;  10) torrent liso com pouca semente;  11) o que sobrar (menos debrid baixando).
 function firePick(playable, minutes) {
   const cached = (i) => i.debrid && i.cached;
+  const lowerRisk = playable.filter((s) => !fireAudioRisk(s));
+  if (lowerRisk.some((s) => fits(parse(s)))) playable = lowerRisk;
   // Banda que o stick aguenta com debrid (aprendida pelo player, como na TV): arquivo acima dela
   // perde pontos, para um mais leve ganhar quando existir.
   const budget = debridBudget();

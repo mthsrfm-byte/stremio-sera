@@ -11,7 +11,7 @@ import { menu, toast, fmtTime } from '../../ui.js';
 import * as router from '../../router.js';
 import { sortedVideos, openDetails } from '../details.js';
 import { t } from '../../lib/i18n.js';
-import { IS_WEB } from '../../lib/platform.js';
+import { IS_FIRETV, IS_WEB } from '../../lib/platform.js';
 
 function escapeHtml(x) {
   return String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -295,8 +295,9 @@ export function createEngine(st) {
     const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
     const q = ['mediaURL=' + encodeURIComponent(st.mediaUrl)];
     ['h264', 'h265', 'hevc'].forEach((c) => q.push('videoCodecs=' + c));
-    ['aac', 'mp3', 'ac3', 'eac3'].forEach((c) => q.push('audioCodecs=' + c));
-    q.push('maxAudioChannels=6');
+    const audioCodecs = IS_FIRETV ? ['aac'] : ['aac', 'mp3', 'ac3', 'eac3'];
+    audioCodecs.forEach((c) => q.push('audioCodecs=' + c));
+    q.push('maxAudioChannels=' + (IS_FIRETV ? 2 : 6));
     const url = base + 'hlsv2/' + id + '/master.m3u8?' + q.join('&');
     st.pendingStart = st.videoEl.currentTime * 1000 || st.pendingStart;
     st.api.showSpinner(true);
@@ -329,8 +330,13 @@ export function createEngine(st) {
     st.api.message(t('Procurando o próximo episódio...'));
     addons.fetchStreams(st.meta.type, nv.id).then((list) => {
       if (!st.alive) return;
-      const match = group ? list.find((s) => s.behaviorHints && s.behaviorHints.bingeGroup === group) : null;
-      if (match && (!server.needsServer(match) || server.isAvailable() || server.viaDebrid(match))) {
+      let match = group ? list.find((s) => s.behaviorHints && s.behaviorHints.bingeGroup === group) : null;
+      const serverOk = server.isAvailable();
+      if (match && IS_FIRETV && si.fireAudioRisk(match)) {
+        const alternate = si.smartPick(list.filter((s) => !si.fireAudioRisk(s)), serverOk, st.minutes, st.pickOpts());
+        if (alternate) match = alternate.stream;
+      }
+      if (match && si.canPlay(match, serverOk)) {
         st.video = nv;
         st.stream = match;
         st.opts.streams = list;

@@ -160,6 +160,31 @@ export function createRecovery(st) {
     });
   }
 
+  function recoverAudio() {
+    const video = st.videoEl;
+    if (video.muted || video.volume === 0) {
+      if (video.volume === 0) video.volume = 1;
+      video.muted = false;
+      return;
+    }
+    const ok = server.isAvailable();
+    const rest = (st.opts.streams || []).filter((s) => s !== st.stream && st.tried.indexOf(s) < 0 && !si.fireAudioRisk(s));
+    const aac = rest.filter((s) => si.parse(s).audio === 'aac');
+    const next = si.smartPick(aac, ok, st.minutes, st.pickOpts()) || si.smartPick(rest, ok, st.minutes, st.pickOpts());
+    if (next) {
+      toast(t('Tentando outra fonte para recuperar o áudio.'));
+      st.api.switchTo(next.stream);
+    } else if (ok && !st.triedTranscode) {
+      st.api.transcode();
+    } else if (st.opts.streams && st.opts.streams.some((s) => s !== st.stream && si.canPlay(s, ok))) {
+      sourcesMenu();
+    } else if (!ok) {
+      toast(t('Nenhuma outra fonte disponível. Com o servidor do PC, dá para converter o áudio para AAC.'), 5000);
+    } else {
+      toast(t('Nenhuma outra fonte disponível para tentar.'));
+    }
+  }
+
   // Troca de fonte no mesmo ponto do vídeo.
   // ---------- Debrid: banda e arquivo mais leve ----------
   // Só para fontes de debrid (o torrent tem a própria lógica pelo PC). Uma travada é o vídeo parar
@@ -339,6 +364,7 @@ export function createRecovery(st) {
     errorDetails,
     fail,
     sourcesMenu,
+    recoverAudio,
     isDebrid,
     debridWaiting,
     debridResumed,
