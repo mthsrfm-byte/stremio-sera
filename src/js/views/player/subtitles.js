@@ -12,7 +12,7 @@ import * as server from '../../api/server.js';
 import * as addons from '../../api/addons.js';
 import { menu, toast, fmtTime } from '../../ui.js';
 import { t } from '../../lib/i18n.js';
-import { IS_WEB } from '../../lib/platform.js';
+import { IS_FIRETV, IS_WEB } from '../../lib/platform.js';
 
 const AUTO_SUB_PARALLEL = 3; // legendas automáticas baixadas ao mesmo tempo (a decisão segue a ordem)
 
@@ -354,6 +354,7 @@ export function createSubtitles(st) {
   }
 
   function audioMenu() {
+    if (IS_FIRETV) return openAudioMenu();
     withTracks(openAudioMenu);
   }
 
@@ -368,7 +369,7 @@ export function createSubtitles(st) {
       for (let i = 0; i < native.length; i++) {
         list.push({ label: langName(native[i].language) + (native[i].label ? ' · ' + native[i].label : ''), value: i, checked: native[i].enabled });
       }
-    } else if (st.embedded && st.embedded.audio.length) {
+    } else if (!IS_FIRETV && st.embedded && st.embedded.audio.length) {
       list = st.embedded.audio.map((tr, i) => ({
         label: langName(tr.lang) + (tr.label ? ' · ' + tr.label : ''),
         sub: [tr.codec, tr.channels ? t('{n} canais', { n: tr.channels }) : ''].filter(Boolean).join(' · '),
@@ -376,9 +377,17 @@ export function createSubtitles(st) {
         checked: currentAudio === null ? i === 0 : currentAudio === i,
       }));
     }
+    if (IS_FIRETV && st.mediaUrl) {
+      list.push({ label: t('Vídeo sem áudio'), onSelect: () => st.api.recoverAudio() });
+      if (server.isAvailable() && !st.triedTranscode) {
+        list.push({ label: t('Converter para AAC estéreo no PC'), onSelect: () => st.api.transcode() });
+      }
+    }
     menu(t('Áudio'), list, {
       empty: server.isAvailable() ? t('Só uma faixa de áudio.') : t('Para listar as faixas, conecte o servidor do PC em Ajustes.'),
-      onPick: (i) => selectEmbeddedAudio(i),
+      onPick: (i) => {
+        if (typeof i === 'number') selectEmbeddedAudio(i);
+      },
     });
   }
 
